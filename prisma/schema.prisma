@@ -1,0 +1,164 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                String             @id @default(cuid())
+  phone             String             @unique
+  email             String?
+  name              String?
+  whatsappOptIn     Boolean            @default(true)
+  language          String             @default("en")
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  notifications     Notification[]
+  pushSubscriptions PushSubscription[]
+  cases             TrackedCase[]
+}
+
+model TrackedCase {
+  id              String    @id @default(cuid())
+  userId          String
+  cnrNumber       String    // CNR is the user-provided identifier (e.g. WBWM040015002017)
+
+  // Populated from scraper after first successful check
+  caseTitle       String?
+  currentStage    String?
+  nextHearingDate DateTime?
+  lastHearingDate DateTime?
+  judgeName       String?
+  courtNumber     String?
+  decisionDate    DateTime?
+  caseDisposition String?
+
+  // Tracking metadata
+  lastCheckedAt  DateTime?
+  lastChangedAt  DateTime?
+  checkFrequency String    @default("DAILY")
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  hearings      Hearing[]
+  ias           InterlocutoryApplication[]
+  notifications Notification[]
+  orders        Order[]
+  parties       Party[]
+  statusChanges StatusChange[]
+  user          User       @relation(fields: [userId], references: [id])
+
+  @@unique([userId, cnrNumber])
+  @@index([userId])
+  @@index([nextHearingDate])
+  @@index([lastCheckedAt])
+}
+
+model Party {
+  id           String      @id @default(cuid())
+  caseId       String
+  name         String
+  role         String
+  advocateName String?
+  partyIndex   Int
+  case         TrackedCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId])
+}
+
+model Hearing {
+  id           String      @id @default(cuid())
+  caseId       String
+  judgeName    String?
+  businessDate DateTime
+  hearingDate  DateTime
+  purpose      String
+  case         TrackedCase @relation(fields: [caseId], references: [id])
+
+  @@unique([caseId, hearingDate, purpose])
+  @@index([caseId])
+}
+
+model Order {
+  id           String      @id @default(cuid())
+  caseId       String
+  orderDate    DateTime
+  orderDetails String?
+  pdfUrl       String?
+  case         TrackedCase @relation(fields: [caseId], references: [id])
+
+  @@unique([caseId, orderDate])
+  @@index([caseId])
+}
+
+model InterlocutoryApplication {
+  id         String      @id @default(cuid())
+  caseId     String
+  iaNumber   String
+  iaStatus   String
+  filingDate DateTime?
+  case       TrackedCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId])
+}
+
+model StatusChange {
+  id         String      @id @default(cuid())
+  caseId     String
+  changeType String
+  oldValue   String?
+  newValue   String?
+  detectedAt DateTime    @default(now())
+  case       TrackedCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId])
+  @@index([detectedAt])
+}
+
+model Notification {
+  id      String       @id @default(cuid())
+  userId  String
+  caseId  String?
+  channel String
+  type    String
+  content String
+  sentAt  DateTime?
+  status  String       @default("PENDING")
+  case    TrackedCase? @relation(fields: [caseId], references: [id])
+  user    User         @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}
+
+model CourtMetadata {
+  id                String  @id @default(cuid())
+  stateCode         String
+  stateName         String
+  districtCode      String
+  districtName      String
+  courtComplexCode  String
+  courtComplexName  String
+  establishmentCode String?
+  establishmentName String?
+  caseTypes         Json?
+
+  @@unique([stateCode, districtCode, courtComplexCode, establishmentCode])
+  @@index([stateCode])
+}
