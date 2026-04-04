@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import fs from 'fs';
-import path from 'path';
 import { prisma } from '@/lib/prisma';
 import { enqueueTranscriptSync } from '@/jobs/queue';
+import { generateTranscript } from '@/lib/transcript';
+import { r2Download } from '@/lib/r2';
 
 const CNR_REGEX = /^[A-Z]{4}\d{12}$/;
 const VERSION_LINE = /^<!-- version: ([a-f0-9]{8}) -->$/m;
@@ -45,7 +45,6 @@ export async function GET(
   });
 
   if (!trackedCase) {
-    // Case is unknown — enqueue a background sync and respond immediately
     await enqueueTranscriptSync(upperCnr);
 
     return NextResponse.json(
@@ -61,28 +60,35 @@ export async function GET(
     );
   }
 
-  // ── Read transcript file ──────────────────────────────────────────────────
-  const transcriptPath = path.join(
-    process.cwd(),
-    'storage',
-    'transcripts',
-    `${upperCnr}.md`
-  );
+  // ── Fetch transcript from R2, generating on-demand if missing ────────────
+  let contentBuf = await r2Download(`transcripts/${upperCnr}.md`);
 
-  if (!fs.existsSync(transcriptPath)) {
-    return NextResponse.json(
-      {
-        status: 'transcript_pending',
-        cnr: upperCnr,
-        message:
-          `Case ${upperCnr} exists in the database but the transcript has not been generated yet. ` +
-          `Run \`npm run generate:transcripts\` on the server, or retry shortly.`,
-      },
-      { status: 404 }
-    );
+  if (!contentBuf) {
+    try {
+      await generateTranscript(upperCnr);
+      contentBuf = await r2Download(`transcripts/${upperCnr}.md`);
+    } catch {
+      // PDFs not in R2 yet — kick off a full scrape+sync and ask the caller to retry
+      await enqueueTranscriptSync(upperCnr);
+      return NextResponse.json(
+        {
+          status: 'sync_initiated',
+          cnr: upperCnr,
+          message:
+            `PDFs for ${upperCnr} are not yet available in storage. ` +
+            `A sync has been initiated to download them. ` +
+            `Please retry this request in a few minutes.`,
+        },
+        { status: 202 }
+      );
+    }
   }
 
-  const content = fs.readFileSync(transcriptPath, 'utf8');
+  if (!contentBuf) {
+    return NextResponse.json({ error: 'Transcript unavailable' }, { status: 404 });
+  }
+
+  const content = contentBuf.toString('utf8');
 
   // Extract version hash and handle conditional requests
   const match = content.match(VERSION_LINE);

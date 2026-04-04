@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { redis } from '@/lib/redis';
+import { prisma } from '@/lib/prisma';
 import { sendSMS } from '@/notifications/whatsapp';
 import { createLogger } from '@/lib/logger';
 
@@ -24,30 +24,43 @@ export async function POST(req: NextRequest) {
   }
 
   const { phone } = parsed.data;
+  const now = new Date();
+  const windowExpiry = new Date(now.getTime() + 10 * 60 * 1000);
 
   // Rate limit: max 3 OTPs per phone per 10 minutes
-  const rateKey = `otp_rate:${phone}`;
-  const count = await redis.incr(rateKey);
-  if (count === 1) await redis.expire(rateKey, 600); // 10 min window
+  const existing = await prisma.otpToken.findUnique({ where: { phone } });
+
+  let count: number;
+  if (!existing || existing.windowExpiresAt < now) {
+    count = 1;
+    await prisma.otpToken.upsert({
+      where: { phone },
+      create: { phone, otp: '', expiresAt: now, requestCount: 1, windowExpiresAt: windowExpiry },
+      update: { requestCount: 1, windowExpiresAt: windowExpiry },
+    });
+  } else {
+    count = existing.requestCount + 1;
+    await prisma.otpToken.update({ where: { phone }, data: { requestCount: count } });
+  }
+
   if (count > 3) {
     return NextResponse.json({ error: 'Too many OTP requests. Try again later.' }, { status: 429 });
   }
 
+  const otpExpiry = new Date(now.getTime() + 10 * 60 * 1000);
+
   // Dev bypass: fixed OTP, no SMS needed
   if (process.env.NODE_ENV === 'development') {
     const devOtp = '000000';
-    await redis.setex(`otp:${phone}`, 600, devOtp);
+    await prisma.otpToken.update({ where: { phone }, data: { otp: devOtp, expiresAt: otpExpiry } });
     logger.info({ phone: phone.slice(-4) }, 'DEV: fixed OTP set');
     return NextResponse.json({ success: true, message: 'OTP sent', devOtp });
   }
 
   // Generate 6-digit OTP
   const otp = String(Math.floor(100000 + Math.random() * 900000));
+  await prisma.otpToken.update({ where: { phone }, data: { otp, expiresAt: otpExpiry } });
 
-  // Store in Redis for 10 minutes
-  await redis.setex(`otp:${phone}`, 600, otp);
-
-  // Send OTP via SMS
   try {
     await sendSMS(phone, `Your eCourts Tracker OTP is: ${otp}. Valid for 10 minutes.`);
     logger.info({ phone: phone.slice(-4) }, 'OTP sent');

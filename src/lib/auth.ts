@@ -2,7 +2,6 @@ import NextAuth from 'next-auth';
 import { PrismaAdapter } from '@auth/prisma-adapter';
 import Credentials from 'next-auth/providers/credentials';
 import { prisma } from '@/lib/prisma';
-import { redis } from '@/lib/redis';
 import { z } from 'zod';
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
@@ -26,12 +25,15 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         if (!parsed.success) return null;
 
         const { phone, otp } = parsed.data;
-        const stored = await redis.get(`otp:${phone}`);
 
-        if (!stored || stored !== otp) return null;
+        const stored = await prisma.otpToken.findUnique({
+          where: { phone },
+        });
+
+        if (!stored || stored.expiresAt < new Date() || stored.otp !== otp) return null;
 
         // OTP is correct — delete it (single-use)
-        await redis.del(`otp:${phone}`);
+        await prisma.otpToken.delete({ where: { phone } });
 
         // Upsert user
         const user = await prisma.user.upsert({

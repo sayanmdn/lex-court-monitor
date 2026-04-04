@@ -1,5 +1,4 @@
-import { Worker, Job } from 'bullmq';
-import { createRedisConnection } from '@/lib/redis';
+import { PgBoss, type Job } from 'pg-boss';
 import { QueueName } from '@/config/constants';
 import { fetchCaseStatusByCNR } from '@/scraper/ecourts-client';
 import { generateTranscript } from '@/lib/transcript';
@@ -8,11 +7,11 @@ import type { TranscriptSyncJobData } from './queue';
 
 const logger = createLogger('transcript-sync-job');
 
-async function processJob(job: Job<TranscriptSyncJobData>): Promise<void> {
+async function processJob(jobs: Job<TranscriptSyncJobData>[]): Promise<void> {
+  const job = jobs[0];
   const { cnrNumber } = job.data;
   logger.info({ cnrNumber, jobId: job.id }, 'Starting transcript sync');
 
-  // Scrape case from eCourts — this also downloads all order PDFs as a side effect
   const caseData = await fetchCaseStatusByCNR(cnrNumber);
 
   if (!caseData) {
@@ -27,12 +26,10 @@ async function processJob(job: Job<TranscriptSyncJobData>): Promise<void> {
 
   await generateTranscript(cnrNumber);
 
-  logger.info({ cnrNumber }, 'Transcript sync complete');
+  logger.info({ cnrNumber, jobId: job.id }, 'Transcript sync complete');
 }
 
-export function createTranscriptSyncWorker(): Worker {
-  return new Worker(QueueName.TRANSCRIPT_SYNC, processJob, {
-    connection: createRedisConnection(),
-    concurrency: 1, // scraping must stay single-threaded
-  });
+export async function registerTranscriptSyncWorker(boss: PgBoss): Promise<void> {
+  await boss.createQueue(QueueName.TRANSCRIPT_SYNC);
+  await boss.work<TranscriptSyncJobData>(QueueName.TRANSCRIPT_SYNC, { localConcurrency: 1, batchSize: 1 }, processJob);
 }

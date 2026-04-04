@@ -1,15 +1,16 @@
-import { Worker, Job } from 'bullmq';
-import { createRedisConnection } from '@/lib/redis';
+import { PgBoss, type Job } from 'pg-boss';
 import { prisma } from '@/lib/prisma';
 import { QueueName, NotificationChannel } from '@/config/constants';
 import { sendWhatsApp } from '@/notifications/whatsapp';
 import { sendEmail } from '@/notifications/email';
 import { sendPushNotification } from '@/notifications/push';
 import { createLogger } from '@/lib/logger';
+import type { NotificationJobData } from './queue';
 
 const logger = createLogger('notification-job');
 
-async function processNotification(job: Job): Promise<void> {
+async function processNotification(jobs: Job<NotificationJobData>[]): Promise<void> {
+  const job = jobs[0];
   const { notificationId, channel } = job.data;
   logger.info({ notificationId, channel }, 'Processing notification');
 
@@ -65,13 +66,11 @@ async function processNotification(job: Job): Promise<void> {
       data: { status: 'FAILED' },
     });
 
-    throw err; // Let BullMQ retry
+    throw err; // trigger retry
   }
 }
 
-export function createNotificationWorker(): Worker {
-  return new Worker(QueueName.NOTIFICATION, processNotification, {
-    connection: createRedisConnection(),
-    concurrency: 5, // Notifications can be parallel
-  });
+export async function registerNotificationWorker(boss: PgBoss): Promise<void> {
+  await boss.createQueue(QueueName.NOTIFICATION);
+  await boss.work<NotificationJobData>(QueueName.NOTIFICATION, { localConcurrency: 5, batchSize: 1 }, processNotification);
 }

@@ -1,20 +1,15 @@
-import fs from 'fs';
-import path from 'path';
 import crypto from 'crypto';
 import { PDFParse } from 'pdf-parse';
 import { prisma } from '@/lib/prisma';
-
-const PDFS_DIR = path.join(process.cwd(), 'storage', 'pdfs');
-const TRANSCRIPTS_DIR = path.join(process.cwd(), 'storage', 'transcripts');
+import { r2Upload, r2Download, r2ListKeys } from '@/lib/r2';
 
 function fmt(d: Date | null | undefined): string {
   if (!d) return 'N/A';
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' });
 }
 
-async function extractPdfText(pdfPath: string): Promise<string> {
+async function extractPdfText(buf: Buffer): Promise<string> {
   try {
-    const buf = fs.readFileSync(pdfPath);
     const parser = new PDFParse({ data: buf });
     const result = await parser.getText();
     await parser.destroy();
@@ -25,19 +20,15 @@ async function extractPdfText(pdfPath: string): Promise<string> {
 }
 
 export async function generateTranscript(cnr: string): Promise<void> {
-  const pdfDir = path.join(PDFS_DIR, cnr);
-  if (!fs.existsSync(pdfDir)) {
-    throw new Error(`No PDF directory found for ${cnr}`);
-  }
-
-  const pdfFiles = fs
-    .readdirSync(pdfDir)
+  const pdfKeys = await r2ListKeys(`pdfs/${cnr}/`);
+  const pdfFilenames = pdfKeys
+    .map((k) => k.split('/').pop()!)
     .filter((f) => f.endsWith('.pdf'))
     .sort()
     .reverse();
 
-  if (pdfFiles.length === 0) {
-    throw new Error(`No PDFs found for ${cnr}`);
+  if (pdfFilenames.length === 0) {
+    throw new Error(`No PDFs found in R2 for ${cnr}`);
   }
 
   const trackedCase = await prisma.trackedCase.findFirst({
@@ -87,11 +78,11 @@ export async function generateTranscript(cnr: string): Promise<void> {
     lines.push('');
   }
 
-  lines.push(`## Orders (${pdfFiles.length} total, newest first)`);
+  lines.push(`## Orders (${pdfFilenames.length} total, newest first)`);
 
-  for (const filename of pdfFiles) {
+  for (const filename of pdfFilenames) {
     const dateStr = filename.replace('.pdf', '');
-    const pdfPath = path.join(pdfDir, filename);
+    const pdfBuf = await r2Download(`pdfs/${cnr}/${filename}`);
 
     const dbOrder = trackedCase?.orders.find(
       (o) => o.orderDate.toISOString().startsWith(dateStr)
@@ -100,7 +91,7 @@ export async function generateTranscript(cnr: string): Promise<void> {
     lines.push('');
     lines.push(`### ${dateStr}${dbOrder?.orderDetails ? ` — ${dbOrder.orderDetails}` : ''}`);
     lines.push('');
-    lines.push(await extractPdfText(pdfPath) || '[No text content extracted]');
+    lines.push(pdfBuf ? (await extractPdfText(pdfBuf) || '[No text content extracted]') : '[PDF unavailable]');
     lines.push('');
     lines.push('---');
   }
@@ -109,6 +100,5 @@ export async function generateTranscript(cnr: string): Promise<void> {
   const hash = crypto.createHash('sha256').update(body).digest('hex').slice(0, 8);
   const finalContent = `<!-- version: ${hash} -->\n${body}`;
 
-  fs.mkdirSync(TRANSCRIPTS_DIR, { recursive: true });
-  fs.writeFileSync(path.join(TRANSCRIPTS_DIR, `${cnr}.md`), finalContent, 'utf8');
+  await r2Upload(`transcripts/${cnr}.md`, Buffer.from(finalContent, 'utf8'), 'text/markdown');
 }

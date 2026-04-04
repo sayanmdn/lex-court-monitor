@@ -147,6 +147,22 @@ model PushSubscription {
   @@index([userId])
 }
 
+model OtpToken {
+  phone           String   @id
+  otp             String
+  expiresAt       DateTime
+  requestCount    Int      @default(1)
+  windowExpiresAt DateTime
+}
+
+model ReminderDedup {
+  caseId   String
+  daysAway Int
+  sentDate String // YYYY-MM-DD
+
+  @@id([caseId, daysAway, sentDate])
+}
+
 model CourtMetadata {
   id                String  @id @default(cuid())
   stateCode         String

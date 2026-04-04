@@ -1,17 +1,26 @@
 import 'dotenv/config';
-import { Queue } from 'bullmq';
-import { createRedisConnection } from '../src/lib/redis';
+import { PrismaClient } from '@prisma/client';
+
+const prisma = new PrismaClient();
 
 async function main() {
-  const q = new Queue('case-check', { connection: createRedisConnection() });
-  const jobs = await q.getFailed(0, 5);
+  const jobs = await prisma.$queryRaw<{ id: string; output: unknown; stacktrace: string[] }[]>`
+    SELECT id, output, stacktrace
+    FROM pgboss.job
+    WHERE name = 'case-check' AND state = 'failed'
+    ORDER BY createdon DESC
+    LIMIT 5
+  `;
+
   for (const job of jobs) {
     console.log('Job:', job.id);
-    console.log('Failed reason:', job.failedReason);
+    console.log('Failed reason:', JSON.stringify(job.output));
     console.log('Stack:', job.stacktrace?.[0]?.slice(0, 800));
     console.log('---');
   }
-  await q.close();
 }
 
-main().catch(e => { console.error(e); process.exit(1); }).then(() => process.exit(0));
+main()
+  .catch(e => { console.error(e); process.exit(1); })
+  .finally(() => prisma.$disconnect())
+  .then(() => process.exit(0));

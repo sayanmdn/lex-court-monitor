@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { buildTemplate } from './templates';
 import { NotificationChannel, NotificationType } from '@/config/constants';
 import { createLogger } from '@/lib/logger';
+import { enqueueNotification } from '@/jobs/queue';
 import type { User } from '@prisma/client';
 
 const logger = createLogger('reminder-scheduler');
@@ -109,10 +110,10 @@ async function scheduleHearingReminders(): Promise<void> {
 
     // Deduplicate: don't send if already sent today for this case+daysAway combo
     const today = formatDateStr(now);
-    const dedupKey = `reminder:${c.id}:${daysAway}:${today}`;
 
-    const { redis } = await import('@/lib/redis');
-    const alreadySent = await redis.get(dedupKey);
+    const alreadySent = await prisma.reminderDedup.findUnique({
+      where: { caseId_daysAway_sentDate: { caseId: c.id, daysAway, sentDate: today } },
+    });
     if (alreadySent) continue;
 
     if (c.user.whatsappOptIn) {
@@ -126,8 +127,7 @@ async function scheduleHearingReminders(): Promise<void> {
         },
       });
 
-      const { notificationQueue } = await import('@/jobs/queue');
-      await notificationQueue.add('send', {
+      await enqueueNotification({
         notificationId: notif.id,
         userId: c.userId,
         caseId: c.id,
@@ -137,7 +137,9 @@ async function scheduleHearingReminders(): Promise<void> {
       });
     }
 
-    await redis.setex(dedupKey, 25 * 60 * 60, '1'); // 25h TTL
+    await prisma.reminderDedup.create({
+      data: { caseId: c.id, daysAway, sentDate: today },
+    });
     logger.info({ caseId: c.id, daysAway }, 'Hearing reminder scheduled');
   }
 }

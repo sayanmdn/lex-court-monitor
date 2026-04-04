@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import path from 'path';
-import fs from 'fs/promises';
 import { auth } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { r2Download } from '@/lib/r2';
 
 export async function GET(
   _req: NextRequest,
@@ -30,12 +29,8 @@ export async function GET(
     return NextResponse.json({ error: 'Not found' }, { status: 404 });
   }
 
-  const filePath = path.join(process.cwd(), 'storage', 'pdfs', cnr, `${date}.pdf`);
-
-  let fileBuffer: Buffer;
-  try {
-    fileBuffer = await fs.readFile(filePath);
-  } catch {
+  const fileBuffer = await r2Download(`pdfs/${cnr}/${date}.pdf`);
+  if (!fileBuffer) {
     return NextResponse.json({ error: 'PDF not found' }, { status: 404 });
   }
 

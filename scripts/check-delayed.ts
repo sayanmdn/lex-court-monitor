@@ -1,16 +1,27 @@
 import 'dotenv/config';
-import { Queue } from 'bullmq';
-import { createRedisConnection } from '../src/lib/redis';
+import { PrismaClient } from '@prisma/client';
+
+const prisma = new PrismaClient();
 
 async function main() {
-  const q = new Queue('case-check', { connection: createRedisConnection() });
-  const delayed = await q.getDelayed(0, 10);
-  for (const job of delayed) {
-    console.log('Delayed job:', job.id);
-    console.log('  Attempts made:', job.attemptsMade);
-    console.log('  Failed reason:', job.failedReason?.slice(0, 300));
+  const jobs = await prisma.$queryRaw<{ id: string; retrycount: number; output: unknown; stacktrace: string[]; startafter: Date }[]>`
+    SELECT id, retrycount, output, stacktrace, startafter
+    FROM pgboss.job
+    WHERE name = 'case-check' AND state = 'retry'
+    ORDER BY startafter ASC
+    LIMIT 10
+  `;
+
+  for (const job of jobs) {
+    console.log('Delayed/retry job:', job.id);
+    console.log('  Retries so far:', job.retrycount);
+    console.log('  Retry after:', job.startafter);
+    console.log('  Failed reason:', JSON.stringify(job.output)?.slice(0, 300));
     console.log('  Stacktrace:', job.stacktrace?.[0]?.slice(0, 400));
   }
-  await q.close();
 }
-main().catch(e => { console.error(e); process.exit(1); }).then(() => process.exit(0));
+
+main()
+  .catch(e => { console.error(e); process.exit(1); })
+  .finally(() => prisma.$disconnect())
+  .then(() => process.exit(0));

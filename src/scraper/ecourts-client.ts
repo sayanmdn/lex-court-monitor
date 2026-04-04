@@ -1,12 +1,11 @@
 import { Page, Response } from 'playwright';
-import path from 'path';
-import fs from 'fs/promises';
 import { ECOURTS } from '@/config/ecourts';
 import { CaseData, ScraperError } from './types';
 import { SessionManager } from './session-manager';
 import { solveCaptchaFromBuffer } from './captcha-solver';
 import { parseCaseDetailsHTML } from './html-parser';
 import { downloadOrderPdf } from './pdf-downloader';
+import { r2Upload, r2Exists } from '@/lib/r2';
 import { createLogger } from '@/lib/logger';
 
 const logger = createLogger('ecourts-client');
@@ -214,12 +213,10 @@ export async function fetchCaseStatusByCNR(cnrNumber: string): Promise<CaseData 
       if (!order.pdfOnclickArgs?.length) continue;
 
       const dateKey = order.orderDate.toISOString().split('T')[0]; // YYYY-MM-DD
-      const storageDir = path.join(process.cwd(), 'storage', 'pdfs', cnrNumber);
-      const filePath = path.join(storageDir, `${dateKey}.pdf`);
+      const r2Key = `pdfs/${cnrNumber}/${dateKey}.pdf`;
 
-      // Skip if already downloaded from a previous scrape
-      const alreadyExists = await fs.access(filePath).then(() => true).catch(() => false);
-      if (alreadyExists) {
+      // Skip if already uploaded from a previous scrape
+      if (await r2Exists(r2Key)) {
         order.pdfUrl = `/api/orders/pdf/${cnrNumber}/${dateKey}`;
         skipped++;
         continue;
@@ -227,8 +224,7 @@ export async function fetchCaseStatusByCNR(cnrNumber: string): Promise<CaseData 
 
       const pdfBuffer = await downloadOrderPdf(page, order.pdfOnclickArgs);
       if (pdfBuffer && pdfBuffer.length > 100) {
-        await fs.mkdir(storageDir, { recursive: true });
-        await fs.writeFile(filePath, pdfBuffer);
+        await r2Upload(r2Key, pdfBuffer, 'application/pdf');
         order.pdfUrl = `/api/orders/pdf/${cnrNumber}/${dateKey}`;
         downloaded++;
       } else {

@@ -1,45 +1,47 @@
 import 'dotenv/config';
-import { Queue } from 'bullmq';
-import { createRedisConnection } from '../src/lib/redis';
+import { PgBoss } from 'pg-boss';
+import { PrismaClient } from '@prisma/client';
 
 const CASE_ID = 'cmn0m1ot000020sdx7n9n2r1t';
 
+const prisma = new PrismaClient();
+
 async function main() {
-  const q = new Queue('case-check', { connection: createRedisConnection() });
+  const boss = new PgBoss({ connectionString: process.env.DATABASE_URL!, schedule: false });
+  await boss.start();
 
-  // Remove the existing failed job so we can re-add it
-  const existingJob = await q.getJob(`casecheck-${CASE_ID}`);
-  if (existingJob) {
-    console.log('Removing existing job, state:', await existingJob.getState());
-    await existingJob.remove();
-  }
+  // Cancel any existing job with this ID so we can re-send
+  await prisma.$executeRaw`
+    DELETE FROM pgboss.job WHERE id = ${'casecheck-' + CASE_ID}
+  `;
+  console.log('Removed existing job (if any)');
 
-  const job = await q.add('check', { trackedCaseId: CASE_ID }, {
-    jobId: `casecheck-${CASE_ID}`,
-    attempts: 3,
+  const jobId = await boss.send('case-check', { trackedCaseId: CASE_ID }, {
+    id: `casecheck-${CASE_ID}`,
+    retryLimit: 2,
+    retryDelay: 30,
+    retryBackoff: true,
   });
-  console.log('Job added:', job.id);
+  console.log('Job added:', jobId);
 
-  // Wait for the job to complete (up to 120s)
   const startTime = Date.now();
   while (Date.now() - startTime < 120_000) {
     await new Promise(r => setTimeout(r, 5000));
-    const state = await job.getState();
-    const counts = await q.getJobCounts();
-    console.log(`[${Math.round((Date.now()-startTime)/1000)}s] State: ${state}, Counts:`, counts);
-    if (state === 'completed' || state === 'failed') break;
+    const elapsed = Math.round((Date.now() - startTime) / 1000);
+
+    const rows = await prisma.$queryRaw<{ state: string; count: number }[]>`
+      SELECT state, count(*)::int FROM pgboss.job WHERE name = 'case-check' GROUP BY state
+    `;
+    const stateMap = Object.fromEntries(rows.map(r => [r.state, r.count]));
+    console.log(`[${elapsed}s] Counts:`, stateMap);
+
+    if (stateMap['completed'] || stateMap['failed']) break;
   }
 
-  const finalJob = await q.getJob(`casecheck-${CASE_ID}`);
-  if (finalJob) {
-    const state = await finalJob.getState();
-    console.log('Final state:', state);
-    if (state === 'failed') {
-      console.log('Failed reason:', finalJob.failedReason);
-    }
-  }
-
-  await q.close();
+  await boss.stop();
 }
 
-main().catch(e => { console.error(e); process.exit(1); }).then(() => process.exit(0));
+main()
+  .catch(e => { console.error(e); process.exit(1); })
+  .finally(() => prisma.$disconnect())
+  .then(() => process.exit(0));
