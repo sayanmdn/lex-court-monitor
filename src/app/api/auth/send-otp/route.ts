@@ -24,6 +24,14 @@ export async function POST(req: NextRequest) {
   }
 
   const { phone } = parsed.data;
+
+  // Static admin bypass: skip rate limiting and SMS entirely
+  const adminPhone = process.env.STATIC_ADMIN_PHONE;
+  if (adminPhone && phone === adminPhone) {
+    logger.info('Admin login: skipping OTP SMS');
+    return NextResponse.json({ success: true, message: 'OTP sent' });
+  }
+
   const now = new Date();
   const windowExpiry = new Date(now.getTime() + 10 * 60 * 1000);
 
@@ -55,13 +63,6 @@ export async function POST(req: NextRequest) {
     await prisma.otpToken.update({ where: { phone }, data: { otp: devOtp, expiresAt: otpExpiry } });
     logger.info({ phone: phone.slice(-4) }, 'DEV: fixed OTP set');
     return NextResponse.json({ success: true, message: 'OTP sent', devOtp });
-  }
-
-  // Static admin bypass: skip SMS, admin uses password directly as OTP
-  const adminPhone = process.env.STATIC_ADMIN_PHONE;
-  if (adminPhone && phone === adminPhone) {
-    logger.info('Admin login: skipping OTP SMS');
-    return NextResponse.json({ success: true, message: 'OTP sent' });
   }
 
   // Generate 6-digit OTP
