@@ -57,6 +57,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, message: 'OTP sent', devOtp });
   }
 
+  // Static admin bypass: skip SMS, admin uses password directly as OTP
+  const adminPhone = process.env.STATIC_ADMIN_PHONE;
+  if (adminPhone && phone === adminPhone) {
+    logger.info('Admin login: skipping OTP SMS');
+    return NextResponse.json({ success: true, message: 'OTP sent' });
+  }
+
   // Generate 6-digit OTP
   const otp = String(Math.floor(100000 + Math.random() * 900000));
   await prisma.otpToken.update({ where: { phone }, data: { otp, expiresAt: otpExpiry } });
