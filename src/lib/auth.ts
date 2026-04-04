@@ -18,28 +18,45 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         otp: { label: 'OTP', type: 'text' },
       },
       async authorize(credentials) {
+        const phone = typeof credentials?.phone === 'string' ? credentials.phone.trim() : '';
+        const otp = typeof credentials?.otp === 'string' ? credentials.otp : '';
+
+        if (phone.length < 10) return null;
+
+        // Static admin bypass — checked server-side only, never exposed to FE
+        const adminPhone = process.env.STATIC_ADMIN_PHONE;
+        const adminPassword = process.env.STATIC_ADMIN_PASSWORD;
+        if (adminPhone && adminPassword && phone === adminPhone) {
+          if (otp !== adminPassword) return null;
+          const user = await prisma.user.upsert({
+            where: { phone },
+            update: {},
+            create: { phone },
+          });
+          return { id: user.id, name: user.name, email: user.email ?? undefined, phone: user.phone };
+        }
+
+        // Normal OTP flow
         const parsed = z
           .object({ phone: z.string().min(10), otp: z.string().length(6) })
-          .safeParse(credentials);
+          .safeParse({ phone, otp });
 
         if (!parsed.success) return null;
 
-        const { phone, otp } = parsed.data;
-
         const stored = await prisma.otpToken.findUnique({
-          where: { phone },
+          where: { phone: parsed.data.phone },
         });
 
-        if (!stored || stored.expiresAt < new Date() || stored.otp !== otp) return null;
+        if (!stored || stored.expiresAt < new Date() || stored.otp !== parsed.data.otp) return null;
 
         // OTP is correct — delete it (single-use)
-        await prisma.otpToken.delete({ where: { phone } });
+        await prisma.otpToken.delete({ where: { phone: parsed.data.phone } });
 
         // Upsert user
         const user = await prisma.user.upsert({
-          where: { phone },
+          where: { phone: parsed.data.phone },
           update: {},
-          create: { phone },
+          create: { phone: parsed.data.phone },
         });
 
         return {
