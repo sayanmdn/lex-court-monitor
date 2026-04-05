@@ -26,7 +26,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         // Static admin bypass — checked server-side only, never exposed to FE
         const adminPhone = process.env.STATIC_ADMIN_PHONE;
         const adminPassword = process.env.STATIC_ADMIN_PASSWORD;
-        if (adminPhone && adminPassword && phone === adminPhone) {
+        // Normalize both sides to bare 10-digit Indian number for comparison
+        const normalize = (p: string) => p.replace(/^\+?91/, '').replace(/\D/g, '');
+        if (adminPhone && adminPassword && normalize(phone) === normalize(adminPhone)) {
           if (otp !== adminPassword) return null;
           const user = await prisma.user.upsert({
             where: { phone },

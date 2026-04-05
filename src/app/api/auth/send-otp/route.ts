@@ -27,7 +27,8 @@ export async function POST(req: NextRequest) {
 
   // Static admin bypass: skip rate limiting and SMS entirely
   const adminPhone = process.env.STATIC_ADMIN_PHONE;
-  if (adminPhone && phone === adminPhone) {
+  const normalize = (p: string) => p.replace(/^\+?91/, '').replace(/\D/g, '');
+  if (adminPhone && normalize(phone) === normalize(adminPhone)) {
     logger.info('Admin login: skipping OTP SMS');
     return NextResponse.json({ success: true, message: 'OTP sent' });
   }
